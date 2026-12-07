@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { Trash2, Plus, X, RotateCcw, UserPlus } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { API_BASE_URL } from '../config.js';
+import { authFetch } from '../api/authFetch.js';
 
 function AdminOrganizations({ session }) {
   const [organizations, setOrganizations] = useState([]);
@@ -27,7 +28,7 @@ function AdminOrganizations({ session }) {
   const fetchOrgs = async () => {
     try {
       const token = window.localStorage.getItem('campusconnect_token');
-      const response = await fetch(`${API_BASE_URL}/organizations`, {
+      const response = await authFetch(`${API_BASE_URL}/organizations`, {
         headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' }
       });
       const body = await response.json();
@@ -60,7 +61,7 @@ function AdminOrganizations({ session }) {
     if (!window.confirm('Are you absolutely sure you want to disband this student body?')) return;
     try {
       const token = window.localStorage.getItem('campusconnect_token');
-      const response = await fetch(`${API_BASE_URL}/organizations/${orgId}`, {
+      const response = await authFetch(`${API_BASE_URL}/organizations/${orgId}`, {
         method: 'DELETE',
         headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' }
       });
@@ -83,7 +84,7 @@ function AdminOrganizations({ session }) {
     if (!lastDeletedOrg) return;
     try {
       const token = window.localStorage.getItem('campusconnect_token');
-      const response = await fetch(`${API_BASE_URL}/organizations/create`, {
+      const response = await authFetch(`${API_BASE_URL}/organizations/create`, {
         method: 'POST',
         headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -113,7 +114,7 @@ function AdminOrganizations({ session }) {
 
     try {
       const token = window.localStorage.getItem('campusconnect_token');
-      const response = await fetch(`${API_BASE_URL}/organizations/create`, {
+      const response = await authFetch(`${API_BASE_URL}/organizations/create`, {
         method: 'POST',
         headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
         body: JSON.stringify(fixedPayload)
@@ -138,7 +139,7 @@ function AdminOrganizations({ session }) {
 
     try {
       const token = window.localStorage.getItem('campusconnect_token');
-      const response = await fetch(`${API_BASE_URL}/admin/assign-leadership`, {
+      const response = await authFetch(`${API_BASE_URL}/admin/assign-leadership`, {
         method: 'POST',
         headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -236,6 +237,7 @@ function AdminOrganizations({ session }) {
                   <th className="px-6 py-4">Classification</th>
                   <th className="px-6 py-4">Coordinator Email</th>
                   <th className="px-6 py-4 text-center">Max Capacity</th>
+                  <th className="px-6 py-4 text-center">Total Members</th>
                   {session?.user?.role === 'Admin' && <th className="px-6 py-4 text-right pr-8">Actions</th>}
                 </tr>
               </thead>
@@ -252,6 +254,7 @@ function AdminOrganizations({ session }) {
                     </td>
                     <td className="px-6 py-4 font-mono text-xs text-slate-500">{org.faculty_coordinator || 'Not Assigned'}</td>
                     <td className="px-6 py-4 text-center font-bold text-slate-800">{org.max_capacity ?? 'N/A'}</td>
+                    <td className="px-6 py-4 text-center font-semibold text-institute-blue">{org.accepted_members ?? 0}</td>
                     
                     {session?.user?.role === 'Admin' && (
                       <td className="px-6 py-4 text-right pr-6 space-x-2">

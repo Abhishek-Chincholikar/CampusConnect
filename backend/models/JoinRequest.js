@@ -18,7 +18,7 @@ const joinRequestSchema = new Schema(
     },
     status: {
       type: String,
-      enum: ['Pending', 'Tech_Round', 'Interview', 'Voting', 'Approved', 'Rejected'],
+      enum: ['Pending', 'Interview', 'Voting', 'Approved', 'Rejected'],
       default: 'Pending',
       index: true,
     },

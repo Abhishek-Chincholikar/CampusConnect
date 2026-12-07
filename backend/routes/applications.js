@@ -8,7 +8,14 @@ const { authenticate } = require('../middleware/auth');
 const router = express.Router();
 
 const isValidObjectId = (id) => mongoose.Types.ObjectId.isValid(id);
-const REVIEW_STATUSES = ['Pending', 'Tech_Round', 'Interview', 'Voting', 'Rejected'];
+const REVIEW_STATUSES = ['Pending', 'Interview', 'Voting', 'Rejected'];
+const STATUS_TRANSITIONS = {
+  Pending: ['Interview'],
+  Interview: ['Voting', 'Rejected'],
+  Voting: ['Rejected'],
+  Approved: [],
+  Rejected: [],
+};
 const OBJECT_ID_HEX = /^[a-fA-F0-9]{24}$/;
 
 const resolveOrgId = (value) => {
@@ -22,7 +29,7 @@ const uniqueOrgIds = (values) => [...new Set(values.map(resolveOrgId).filter(Boo
 
 const populateApplication = (query) =>
   query
-    .populate('user', 'full_name Roll_Number role email joined_clubs joined_committee')
+    .populate('user', 'full_name Roll_Number role email avatarUrl joined_clubs joined_committee')
     .populate('organization', 'name type max_capacity faculty_coordinator');
 
 // Helper: Check review permissions securely against the LIVE database (bypassing stale JWTs)
@@ -32,16 +39,7 @@ const checkReviewAccess = async (userId, organizationId = null) => {
 
   if (['Admin', 'Head'].includes(freshUser.role)) return true;
 
-  if (freshUser.role === 'Faculty') {
-    if (!organizationId) return true;
-    const org = await Organization.findById(organizationId).lean();
-    if (!org) return false;
-
-    const coord = String(org.faculty_coordinator || '').toLowerCase().trim();
-    const email = String(freshUser.email || '').toLowerCase().trim();
-    const name = String(freshUser.full_name || '').toLowerCase().trim();
-    return coord.includes(email) || coord.includes(name) || name.includes(coord) || email.includes(coord);
-  }
+  if (freshUser.role === 'Faculty') return false;
 
   const isModerator = (freshUser.organizationMemberships || []).some((m) => m.canModerate === true);
   const isHead = await Organization.exists({ student_head: freshUser._id });
@@ -232,6 +230,22 @@ router.post('/', authenticate, async (req, res, next) => {
   }
 });
 
+router.post('/restore', authenticate, async (req, res, next) => {
+  try {
+    const { userId, organizationId, remarks = '', status = 'Pending' } = req.body;
+    if (!isValidObjectId(userId) || !isValidObjectId(organizationId)) return res.status(400).json({ message: 'A valid applicant and organization are required.' });
+    if (!['Pending', 'Interview', 'Voting', 'Rejected'].includes(status)) return res.status(400).json({ message: 'Invalid application status.' });
+    if (!(await checkReviewAccess(req.user._id, organizationId))) return res.status(403).json({ message: 'Only the assigned POC or an Admin can restore an application.' });
+    const existing = await JoinRequest.findOne({ user: userId, organization: organizationId });
+    if (existing) return res.status(409).json({ message: 'An application already exists for this student and organization.' });
+    const restored = await JoinRequest.create({ user: userId, organization: organizationId, remarks, status });
+    return res.status(201).json({ message: 'Application restored.', data: await populateApplication(JoinRequest.findById(restored._id)) });
+  } catch (error) {
+    if (error.code === 11000) return res.status(409).json({ message: 'An application already exists for this student and organization.' });
+    return next(error);
+  }
+});
+
 router.put('/:id/status', authenticate, async (req, res, next) => {
   try {
     const { id } = req.params;
@@ -264,6 +278,10 @@ router.put('/:id/status', authenticate, async (req, res, next) => {
 
     if (application.status === 'Approved') {
       return res.status(400).json({ message: 'Approved applications cannot be moved backward' });
+    }
+
+    if (!STATUS_TRANSITIONS[application.status]?.includes(status)) {
+      return res.status(400).json({ message: `Cannot move an application from ${application.status} to ${status}.` });
     }
 
     application.status = status;
@@ -318,6 +336,12 @@ router.put('/:id/approve', authenticate, async (req, res, next) => {
 
       if (joinRequest.status === 'Rejected') {
         const error = new Error('Rejected applications cannot be approved');
+        error.statusCode = 400;
+        throw error;
+      }
+
+      if (joinRequest.status !== 'Voting') {
+        const error = new Error('Applications must reach Voting before approval');
         error.statusCode = 400;
         throw error;
       }

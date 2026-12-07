@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import { API_BASE_URL } from '../config';
+import { authFetch } from '../api/authFetch.js';
 
 function AdminReports({ session }) {
   const [title, setTitle] = useState('');
@@ -12,7 +13,7 @@ function AdminReports({ session }) {
 
   useEffect(() => {
     const token = localStorage.getItem('campusconnect_token');
-    fetch(`${API_BASE_URL}/organizations`, {
+    authFetch(`${API_BASE_URL}/organizations`, {
       headers: { 'Authorization': `Bearer ${token}` }
     })
       .then((res) => res.json())
@@ -44,7 +45,7 @@ function AdminReports({ session }) {
       formData.append('pdf', file);
       formData.append('organization', organizationId);
 
-      const response = await fetch(`${API_BASE_URL}/reports/upload`, {
+      const response = await authFetch(`${API_BASE_URL}/reports/upload`, {
         method: 'POST',
         headers: {
           Authorization: `Bearer ${token}`,

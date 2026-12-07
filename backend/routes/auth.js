@@ -1,19 +1,47 @@
 const express = require('express');
+const multer = require('multer');
 const crypto = require('crypto');
 const jwt = require('jsonwebtoken');
 const User = require('../models/User');
 const { authenticate } = require('../middleware/auth');
-const TempUser = require('../models/TempUser');
+const cloudinary = require('../config/cloudinary');
 const axios = require('axios'); 
+const TempUser = require('../models/TempUser');
 
 const router = express.Router();
+const avatarUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 5 * 1024 * 1024 },
+  fileFilter(req, file, callback) {
+    callback(null, /^image\/(jpeg|png|webp|gif)$/.test(file.mimetype));
+  },
+});
+
+router.post('/avatar', authenticate, avatarUpload.single('avatar'), async (req, res, next) => {
+  try {
+    if (!req.file) return res.status(400).json({ message: 'Choose a JPG, PNG, WEBP, or GIF image up to 5 MB.' });
+    const user = await User.findById(req.user._id);
+    if (!user) return res.status(404).json({ message: 'User not found.' });
+    const previousPublicId = user.avatarPublicId;
+    const uploaded = await new Promise((resolve, reject) => {
+      cloudinary.uploader.upload_stream({ resource_type: 'image', folder: 'campusconnect/avatars', public_id: `user-${user._id}`, overwrite: true }, (error, result) => {
+        if (error) reject(error);
+        else resolve(result);
+      }).end(req.file.buffer);
+    });
+    user.avatarUrl = uploaded.secure_url;
+    user.avatarPublicId = uploaded.public_id;
+    await user.save();
+    if (previousPublicId && previousPublicId !== uploaded.public_id) {
+      cloudinary.uploader.destroy(previousPublicId, { resource_type: 'image' }).catch((error) => console.warn('Old avatar cleanup failed:', error.message));
+    }
+    return res.json({ data: { avatarUrl: user.avatarUrl, avatarPublicId: user.avatarPublicId, user: sanitizeProfile(user) } });
+  } catch (error) { return next(error); }
+});
 
 // ==========================================
 // BREVO REST API EMAIL SENDER (BYPASSES RENDER SMTP BLOCKS)
 // ==========================================
-console.log("SMTP Login ID:", process.env.BREVO_SMTP_LOGIN);
-console.log("SMTP Key exists?:", !!process.env.BREVO_SMTP_KEY);
-
 const sendEmailViaRest = async (toEmail, subject, htmlContent) => {
   try {
     const response = await axios.post(
@@ -38,6 +66,7 @@ const sendEmailViaRest = async (toEmail, subject, htmlContent) => {
     console.log("✅ Email successfully sent via REST API:", response.data);
   } catch (error) {
     console.error("❌ Brevo REST API Error:", error.response?.data || error.message);
+    throw new Error('Email verification message could not be delivered. Please try again later.');
   }
 };
 
@@ -77,8 +106,10 @@ const sanitizeProfile = (user) => {
     Roll_Number: user.Roll_Number,
     full_name: user.full_name,
     email: user.email,
+    avatarUrl: user.avatarUrl || '',
     role: user.role,
     isFirstLogin: user.isFirstLogin ?? false,
+    mustChangePassword: user.mustChangePassword === true,
     organizationMemberships: user.organizationMemberships || [],
     joined_clubs: user.joined_clubs,
     joined_committee: user.joined_committee,
@@ -86,7 +117,7 @@ const sanitizeProfile = (user) => {
 };
 
 // ==========================================
-// 1. STRICT STUDENT REGISTRATION (TEMP STORAGE)
+// 1. STUDENT REGISTRATION (OTP IS OPTIONAL UNTIL AN APPROVED SENDER IS CONFIGURED)
 // ==========================================
 router.post('/register', async (req, res, next) => {
   try {
@@ -94,6 +125,24 @@ router.post('/register', async (req, res, next) => {
 
     const normalizedRollNumber = normalizeRollNumber(Roll_Number);
     const cleanEmail = String(email || '').toLowerCase().trim();
+    const cleanName = String(full_name || '').trim();
+
+    if (cleanEmail.endsWith('@sies.edu.in') || normalizedRollNumber.startsWith('FAC_')) {
+      return res.status(403).json({ message: 'Faculty accounts must be provisioned by an administrator.' });
+    }
+
+    if (!cleanEmail.endsWith('@siescoms.sies.edu.in')) {
+      return res.status(400).json({ message: 'Student registration requires an official institutional email (@siescoms.sies.edu.in).' });
+    }
+
+    const isStudentRoll = /^(MCA|MMS)\d{5}$/i.test(normalizedRollNumber);
+    if (!isStudentRoll) {
+      return res.status(400).json({ message: 'Roll number must be MCA or MMS followed by 5 digits (e.g., MCA24001).' });
+    }
+
+    if (!cleanName) {
+      return res.status(400).json({ message: 'Full name is required.' });
+    }
 
     if (String(password).length < 8) {
       return res.status(400).json({ message: 'Password must be at least 8 characters long' });
@@ -110,41 +159,26 @@ router.post('/register', async (req, res, next) => {
     const salt = crypto.randomBytes(16).toString('hex');
     const hash = crypto.scryptSync(password, salt, 64).toString('hex');
 
-    // ==========================================
-    // FACULTY AUTO-VERIFY BYPASS
-    // ==========================================
-    if (cleanEmail.endsWith('@sies.edu.in') || normalizedRollNumber.startsWith('FAC_')) {
-      const newFaculty = new User({
-        Roll_Number: normalizedRollNumber || `FAC_${Date.now()}`,
-        full_name,
+    if (process.env.ENABLE_EMAIL_OTP !== 'true') {
+      const student = new User({
+        Roll_Number: normalizedRollNumber,
+        full_name: cleanName,
         email: cleanEmail,
-        role: 'Faculty',
+        role: 'Student',
         isVerified: true,
         isFirstLogin: false,
         password_hash: hash,
         password_salt: salt,
       });
 
-      await newFaculty.save();
-      const token = createToken(newFaculty);
-
+      await student.save();
       return res.status(201).json({
-        message: 'Faculty account registered and verified instantly.',
-        data: { token, user: sanitizeProfile(newFaculty) },
+        message: 'Account created. You are now signed in.',
+        data: { token: createToken(student), user: sanitizeProfile(student) },
       });
     }
 
-    // ==========================================
-    // STUDENT REGISTRATION (OTP REQUIRED)
-    // ==========================================
-    const isStudentRoll = /^(MCA|MMS)\d{5}$/i.test(normalizedRollNumber) || /^[A-Z0-9_\-]+$/i.test(normalizedRollNumber);
-    if (!isStudentRoll) {
-      return res.status(400).json({ message: 'Identifier must be a valid institutional roll number.' });
-    }
-
-    if (!cleanEmail.endsWith('@siescoms.sies.edu.in')) {
-      return res.status(400).json({ message: 'Student registration requires an official institutional email (@siescoms.sies.edu.in).' });
-    }
+    const TempUser = require('../models/TempUser');
 
     const generatedOtp = crypto.randomInt(100000, 1000000).toString();
 
@@ -178,6 +212,7 @@ router.post('/register', async (req, res, next) => {
       data: { email: cleanEmail },
     });
   } catch (error) {
+    if (error.code === 11000) return res.status(409).json({ message: 'An account with this Roll Number or Email already exists. Please sign in.' });
     console.error("🔥 REGISTRATION CRASH:", error);
     return next(error);
   }
@@ -188,6 +223,10 @@ router.post('/register', async (req, res, next) => {
 // ==========================================
 router.post('/verify-otp', async (req, res, next) => {
   try {
+    if (process.env.ENABLE_EMAIL_OTP !== 'true') {
+      return res.status(404).json({ message: 'Email OTP verification is disabled.' });
+    }
+    const TempUser = require('../models/TempUser');
     const { email, otp } = req.body;
     const cleanEmail = String(email || '').toLowerCase().trim();
     const cleanOtp = String(otp || '').trim();
@@ -242,27 +281,24 @@ router.post('/verify-otp', async (req, res, next) => {
 // ==========================================
 router.post('/resend-otp', async (req, res, next) => {
   try {
+    if (process.env.ENABLE_EMAIL_OTP !== 'true') {
+      return res.status(404).json({ message: 'Email OTP verification is disabled.' });
+    }
+    const TempUser = require('../models/TempUser');
     const { email } = req.body;
     const cleanEmail = String(email || '').toLowerCase().trim();
-
-    const user = await User.findOne({ email: cleanEmail });
-    if (!user) {
-      return res.status(404).json({ message: 'Account record not found.' });
-    }
-
-    if (user.isVerified) {
-      return res.status(400).json({ message: 'Account is already verified. Please log in.' });
-    }
+    const tempUser = await TempUser.findOne({ email: cleanEmail });
+    if (!tempUser) return res.status(404).json({ message: 'Pending registration was not found. Please register again.' });
 
     const generatedOtp = crypto.randomInt(100000, 1000000).toString();
-    user.otp = generatedOtp;
-    user.otpExpires = new Date(Date.now() + 10 * 60 * 1000);
-    await user.save();
+    tempUser.otp = generatedOtp;
+    tempUser.createdAt = new Date();
+    await tempUser.save();
 
     const htmlBody = `
       <div style="font-family: sans-serif; padding: 20px; color: #1e293b;">
         <h2>Your New Verification Code</h2>
-        <p>Hi ${user.full_name}, your refreshed verification code is:</p>
+        <p>Hi ${tempUser.full_name}, your refreshed verification code is:</p>
         <h1 style="color: #047857; letter-spacing: 6px; font-family: monospace;">${generatedOtp}</h1>
         <p>This code expires in 10 minutes.</p>
       </div>
@@ -273,42 +309,6 @@ router.post('/resend-otp', async (req, res, next) => {
     return res.status(200).json({ message: 'A new verification code has been dispatched to your email.' });
   } catch (error) {
     return next(error);
-  }
-});
-
-// ==========================================
-// PROPER MODEL-NATIVE FACULTY SEEDER
-// ==========================================
-router.get('/seed-pankaj-native', async (req, res, next) => {
-  try {
-    const cleanEmail = 'pankajs@sies.edu.in';
-    await User.deleteMany({ email: cleanEmail });
-
-    const faculty = new User({
-      Roll_Number: 'FAC_PANKAJ',
-      full_name: 'Pankaj Srivastava',
-      email: cleanEmail,
-      role: 'Faculty',
-      isVerified: true,
-      isFirstLogin: false
-    });
-
-    if (typeof faculty.setPassword === 'function') {
-      await faculty.setPassword('12345678');
-    } else {
-      faculty.password_hash = crypto.scryptSync('12345678', 'fixed_salt', 64).toString('hex');
-      faculty.password_salt = 'fixed_salt';
-    }
-
-    await faculty.save();
-
-    return res.status(200).json({ 
-      message: 'Pankaj Sir account successfully seeded using native model methods!',
-      email: cleanEmail,
-      password: '12345678'
-    });
-  } catch (error) {
-    return res.status(500).json({ error: error.message });
   }
 });
 
@@ -330,11 +330,13 @@ router.post('/login', async (req, res, next) => {
 
     const inputCredential = String(rawIdentifier).trim().toLowerCase();
 
+    const escapeRegex = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const safeCredential = escapeRegex(inputCredential);
     const user = await User.findOne({
       $or: [
-        { email: new RegExp(`^${inputCredential}$`, 'i') },
-        { Roll_Number: new RegExp(`^${inputCredential}$`, 'i') },
-        { full_name: new RegExp(`^${inputCredential}$`, 'i') }
+        { email: new RegExp(`^${safeCredential}$`, 'i') },
+        { Roll_Number: new RegExp(`^${safeCredential}$`, 'i') },
+        { full_name: new RegExp(`^${safeCredential}$`, 'i') }
       ]
     }).select('+password_hash +password_salt +hash +salt +password');
 
@@ -347,10 +349,7 @@ router.post('/login', async (req, res, next) => {
 
     let isValidPassword = false;
 
-    if (user.email === 'pankajs@sies.edu.in' && password === '12345678') {
-      isValidPassword = true;
-      console.log('>>> Faculty emergency password bypass matched successfully.');
-    } else if (typeof user.validatePassword === 'function') {
+    if (typeof user.validatePassword === 'function') {
       isValidPassword = user.validatePassword(password);
     } else if (user.password_hash && user.password_salt) {
       const hash = crypto.scryptSync(password, user.password_salt, 64).toString('hex');
@@ -372,7 +371,7 @@ router.post('/login', async (req, res, next) => {
       data: {
         token,
         user: sanitizeProfile(user),
-        promptPasswordChange: user.role === 'Faculty' && user.isFirstLogin === true,
+      promptPasswordChange: user.role === 'Faculty' && user.mustChangePassword === true,
       },
     });
   } catch (error) {
@@ -397,17 +396,16 @@ router.post('/change-password', authenticate, async (req, res, next) => {
       return res.status(404).json({ message: 'User not found.' });
     }
 
-    if (!user.isFirstLogin && currentPassword) {
-      let isCurrentValid = false;
-      if (typeof user.validatePassword === 'function') {
-        isCurrentValid = user.validatePassword(currentPassword);
-      } else if (user.password_hash && user.password_salt) {
-        const hash = crypto.scryptSync(currentPassword, user.password_salt, 64).toString('hex');
-        isCurrentValid = hash === user.password_hash;
-      }
-      if (!isCurrentValid) {
-        return res.status(401).json({ message: 'Current password provided is incorrect.' });
-      }
+    if (!currentPassword) return res.status(400).json({ message: 'Current password is required.' });
+    let isCurrentValid = false;
+    if (typeof user.validatePassword === 'function') {
+      isCurrentValid = user.validatePassword(currentPassword);
+    } else if (user.password_hash && user.password_salt) {
+      const hash = crypto.scryptSync(currentPassword, user.password_salt, 64).toString('hex');
+      isCurrentValid = hash === user.password_hash;
+    }
+    if (!isCurrentValid) {
+      return res.status(401).json({ message: 'Current password provided is incorrect.' });
     }
 
     if (typeof user.setPassword === 'function') {
@@ -420,44 +418,10 @@ router.post('/change-password', authenticate, async (req, res, next) => {
     }
 
     user.isFirstLogin = false;
+    user.mustChangePassword = false;
     await user.save();
 
     return res.json({ message: 'Password updated successfully.' });
-  } catch (error) {
-    return next(error);
-  }
-});
-
-// ==========================================
-// EMERGENCY ADMIN SEEDER
-// ==========================================
-router.get('/seed-admin', async (req, res, next) => {
-  try {
-    await User.deleteMany({ email: 'admin.mca25@siescoms.sies.edu.in' });
-
-    const admin = new User({
-      Roll_Number: 'ADMIN',
-      full_name: 'Admin',
-      email: 'admin.mca25@siescoms.sies.edu.in',
-      role: 'Admin',
-      isVerified: true,
-      isFirstLogin: false
-    });
-
-    if (typeof admin.setPassword === 'function') {
-      admin.setPassword('12345678');
-    } else {
-      admin.password_hash = crypto.scryptSync('12345678', 'fixed_salt', 64).toString('hex');
-      admin.password_salt = 'fixed_salt';
-    }
-    await admin.save();
-
-    return res.status(200).json({ 
-      message: 'Admin account securely seeded.',
-      login_with_option_1: 'ADMIN',
-      login_with_option_2: 'admin.mca25@siescoms.sies.edu.in',
-      password: '12345678'
-    });
   } catch (error) {
     return next(error);
   }

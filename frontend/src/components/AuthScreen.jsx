@@ -43,7 +43,9 @@ function AuthScreen({ onAuthenticated }) {
     const { name, value } = e.target;
     setForm((current) => ({
       ...current,
-      [name]: name === 'Roll_Number' ? value.trim().toUpperCase() : value,
+      [name]: name === 'email' || (name === 'Roll_Number' && value.includes('@'))
+        ? value.trim().toLowerCase()
+        : name === 'Roll_Number' ? value.trim().toUpperCase() : value,
     }));
     setError('');
   };
@@ -119,9 +121,13 @@ function AuthScreen({ onAuthenticated }) {
         throw new Error(body.message || 'Registration failed');
       }
 
-      setMode('otp');
-      setCountdown(600);
-      setSuccessMessage(body.message);
+      if (body.data?.token) {
+        onAuthenticated(body.data);
+      } else {
+        setMode('otp');
+        setCountdown(600);
+        setSuccessMessage(body.message);
+      }
     } catch (err) {
       setError(err.message === 'Failed to fetch' ? 'Network error: Cannot reach the server.' : err.message);
     } finally {
@@ -390,7 +396,7 @@ function AuthScreen({ onAuthenticated }) {
                   </div>
 
                   <button disabled={loading} type="submit" className="w-full py-3.5 px-4 bg-[#1e3a8a] hover:bg-[#172554] text-white font-semibold rounded-xl shadow-lg transition-all flex items-center justify-center gap-2">
-                    {loading ? <Loader2 className="animate-spin h-5 w-5" /> : 'Continue to Verification'}
+                    {loading ? <Loader2 className="animate-spin h-5 w-5" /> : 'Create Account'}
                     {!loading && <ArrowRight className="h-5 w-5 text-amber-500" />}
                   </button>
                 </form>

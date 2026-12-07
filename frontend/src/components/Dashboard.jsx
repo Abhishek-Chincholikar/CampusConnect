@@ -1,5 +1,6 @@
 import { FaBell } from 'react-icons/fa';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
 import {
   ArrowUpRight,
   BadgeCheck,
@@ -10,26 +11,26 @@ import {
   GraduationCap,
   Loader2,
   LogOut,
-  ShieldCheck,
   UsersRound,
   XCircle,
   Trash2,
   RotateCcw,
-  X
+  X,
+  ShieldCheck,
+  ImagePlus
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { API_BASE_URL } from '../config.js';
+import EventsView from './EventsView.jsx';
+import FirstLoginPasswordPrompt from './FirstLoginPasswordPrompt.jsx';
+import { authFetch } from '../api/authFetch.js';
+import InstitutionalFooter from './InstitutionalFooter.jsx';
 
 const statusStyles = {
   Pending: {
     label: 'Pending',
     icon: Clock3,
     className: 'bg-amber-50 text-amber-800 ring-amber-200',
-  },
-  Tech_Round: {
-    label: 'Tech Round',
-    icon: ShieldCheck,
-    className: 'bg-sky-50 text-sky-800 ring-sky-200',
   },
   Interview: {
     label: 'Interview',
@@ -53,6 +54,12 @@ const statusStyles = {
   },
 };
 
+const statusTransitions = {
+  Pending: ['Interview'],
+  Interview: ['Voting', 'Rejected'],
+  Voting: ['Approved', 'Rejected'],
+};
+
 const formatNumber = new Intl.NumberFormat('en-IN');
 
 const normalizeOrganization = (organization) => ({
@@ -63,6 +70,7 @@ const normalizeOrganization = (organization) => ({
   acceptedMembers: Number(organization.accepted_members || organization.acceptedMembers || 0),
   facultyCoordinator: organization.faculty_coordinator || organization.facultyCoordinator || '',
   studentHead: organization.student_head || organization.studentHead || null,
+  convenors: organization.convenors || [],
 });
 
 const normalizeApplication = (application) => ({
@@ -70,7 +78,9 @@ const normalizeApplication = (application) => ({
   organizationId:
     application.organization?._id || application.organization?.id || application.organization,
   organizationName: application.organization?.name || application.organization_name || 'Committee/Club',
+  organizationType: application.organization?.type || '',
   applicantName: application.user?.full_name || application.student?.full_name || application.full_name || 'Student Applicant',
+  applicantAvatarUrl: application.user?.avatarUrl || application.student?.avatarUrl || '',
   applicantRollNumber: application.user?.Roll_Number || application.student?.Roll_Number || application.Roll_Number || 'N/A',
   applicantRole: application.user?.role || application.student?.role || application.role || 'Student',
   status: application.status || 'Pending',
@@ -125,13 +135,7 @@ function StatusPill({ status, count }) {
   );
 }
 
-function CommitteeClubCard({ organization, application, onApply, isApplying, canApply }) {
-  const filledPercentage =
-    organization.maxCapacity > 0
-      ? Math.min(100, Math.round((organization.acceptedMembers / organization.maxCapacity) * 100))
-      : 0;
-  const isFull =
-    organization.maxCapacity > 0 && organization.acceptedMembers >= organization.maxCapacity;
+function CommitteeClubCard({ organization, application, onApply, isApplying, canApply, showMemberCount }) {
   const statusConfig = application ? statusStyles[application.status] : null;
   const StatusIcon = statusConfig?.icon;
   const headName =
@@ -178,25 +182,7 @@ function CommitteeClubCard({ organization, application, onApply, isApplying, can
         </div>
       </dl>
 
-      <div className="mt-6">
-        <div className="mb-2 flex items-center justify-between gap-4 text-sm">
-          <span className="font-medium text-slate-600">Seat Capacity</span>
-          <span className="font-semibold text-institute-ink">
-            {formatNumber.format(organization.acceptedMembers)}/
-            {formatNumber.format(organization.maxCapacity)} Seats Filled
-          </span>
-        </div>
-        <div className="h-2 overflow-hidden rounded-full bg-slate-100">
-          <motion.div
-            initial={{ width: 0 }}
-            animate={{ width: `${filledPercentage}%` }}
-            transition={{ duration: 1, ease: "easeOut" }}
-            className={`h-full rounded-full ${
-              isFull ? 'bg-cardinal-600' : 'bg-institute-blue'
-            }`}
-          />
-        </div>
-      </div>
+      {showMemberCount && <p className="mt-5 text-sm font-semibold text-slate-600">{formatNumber.format(organization.acceptedMembers)} Members</p>}
 
       <div className="mt-auto pt-6">
         {application && statusConfig ? (
@@ -210,7 +196,7 @@ function CommitteeClubCard({ organization, application, onApply, isApplying, can
         <button
           type="button"
           onClick={() => onApply(organization.id)}
-          disabled={!canApply || Boolean(application) || isFull || isApplying}
+          disabled={!canApply || Boolean(application) || isApplying}
           className="inline-flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-institute-navy px-4 text-sm font-semibold text-white transition-all hover:bg-institute-blue focus:outline-none focus:ring-2 focus:ring-institute-blue focus:ring-offset-2 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-500"
           aria-label={`Apply for ${organization.name}`}
         >
@@ -230,7 +216,7 @@ function CommitteeClubCard({ organization, application, onApply, isApplying, can
 }
 
 function ReviewPanel({ applications, onStatusChange, onDeleteApplication, loadingActionId }) {
-  const actions = ['Tech_Round', 'Interview', 'Voting', 'Approved', 'Rejected'];
+  const actions = ['Interview', 'Voting', 'Approved', 'Rejected'];
 
   return (
     <motion.section 
@@ -272,6 +258,7 @@ function ReviewPanel({ applications, onStatusChange, onDeleteApplication, loadin
                   <tr key={application.id} className="align-top hover:bg-slate-50 transition-colors">
                     <td className="px-3 py-4">
                       <p className="font-semibold text-institute-ink">
+                        {application.applicantAvatarUrl && <img src={application.applicantAvatarUrl} alt="" className="mr-2 inline-block h-8 w-8 rounded-full object-cover align-middle" />}
                         {application.applicantName}
                       </p>
                       <p className="mt-1 text-xs font-medium text-slate-500">
@@ -299,8 +286,7 @@ function ReviewPanel({ applications, onStatusChange, onDeleteApplication, loadin
                             type="button"
                             disabled={
                               loadingActionId === application.id ||
-                              application.status === 'Approved' ||
-                              application.status === action
+                              !statusTransitions[application.status]?.includes(action)
                             }
                             onClick={() => onStatusChange(application.id, action)}
                             className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 transition hover:border-institute-blue hover:text-institute-blue disabled:cursor-not-allowed disabled:border-slate-100 disabled:bg-slate-50 disabled:text-slate-400 shadow-sm"
@@ -337,6 +323,8 @@ function ReviewPanel({ applications, onStatusChange, onDeleteApplication, loadin
 }
 
 function Dashboard({ session, onLogout, onSessionUpdate }) {
+  const location = useLocation();
+  const navigate = useNavigate();
   const [organizations, setOrganizations] = useState([]);
   const [applications, setApplications] = useState([]);
   const [reviewApplications, setReviewApplications] = useState([]);
@@ -350,6 +338,9 @@ function Dashboard({ session, onLogout, onSessionUpdate }) {
   const [reports, setReports] = useState([]);
   const [showNotifications, setShowNotifications] = useState(false);
   const [readNoticeIds, setReadNoticeIds] = useState([]);
+  const [activeTab, setActiveTab] = useState(location.pathname === '/events' ? 'events' : 'overview');
+  const [profilePhotoBusy, setProfilePhotoBusy] = useState(false);
+  const [profilePhotoError, setProfilePhotoError] = useState('');
 
   // Undo Delete States for Applications
   const [lastDeletedApp, setLastDeletedApp] = useState(null);
@@ -359,10 +350,58 @@ function Dashboard({ session, onLogout, onSessionUpdate }) {
   const user = session?.user;
   const userRef = useRef(user);
   userRef.current = user;
+
+  useEffect(() => {
+    setActiveTab(location.pathname === '/events' ? 'events' : 'overview');
+  }, [location.pathname]);
   
   const isModerator = user?.organizationMemberships?.some((m) => m.canModerate === true);
   const canReview = user?.role === 'Head' || isModerator;
   const canApply = ['Student', 'Head'].includes(user?.role);
+  const committeeIds = new Set(organizations.filter((organization) => organization.type === 'Committee').map((organization) => String(organization.id)));
+  const membershipCommitteeId = (user?.organizationMemberships || []).map((membership) => String(membership.organization?._id || membership.organization)).find((id) => committeeIds.has(id));
+  const approvedCommitteeId = applications.find((application) => application.status === 'Approved' && application.organizationType === 'Committee')?.organizationId;
+  const joinedCommitteeId = user?.joined_committee?._id || user?.joined_committee;
+  const selectedCommitteeId = [joinedCommitteeId, approvedCommitteeId, membershipCommitteeId].map((id) => id && String(id)).find((id) => id && committeeIds.has(id));
+  const browseOrganizations = selectedCommitteeId
+    ? organizations.filter((organization) => organization.type !== 'Committee' || String(organization.id) === selectedCommitteeId)
+    : organizations;
+
+  const canViewMemberCount = (organization) => {
+    const organizationId = String(organization.id);
+    const isJoined = organization.type === 'Committee'
+      ? String(joinedCommitteeId || '') === organizationId
+      : (user?.joined_clubs || []).some((club) => String(club?._id || club) === organizationId);
+    const hasMembership = (user?.organizationMemberships || []).some((membership) => String(membership.organization?._id || membership.organization) === organizationId);
+    const isApproved = applications.some((application) => String(application.organizationId) === organizationId && application.status === 'Approved');
+    const isModeratorForOrg = (user?.organizationMemberships || []).some((membership) => membership.canModerate && String(membership.organization?._id || membership.organization) === organizationId);
+    const isHead = String(organization.studentHead?._id || organization.studentHead || '') === String(user?.id || user?._id || '');
+    const name = String(user?.full_name || '').toLowerCase();
+    const email = String(user?.email || '').toLowerCase();
+    const isFacultyConvenor = user?.role === 'Faculty' && [organization.facultyCoordinator, ...(organization.convenors || [])]
+      .some((value) => String(value || '').toLowerCase().includes(email) || String(value || '').toLowerCase().includes(name));
+    return user?.role === 'Admin' || isFacultyConvenor || isModeratorForOrg || isHead || hasMembership || isJoined || isApproved;
+  };
+
+  const handleProfilePhoto = async (event) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    setProfilePhotoBusy(true);
+    setProfilePhotoError('');
+    try {
+      const formData = new FormData();
+      formData.append('avatar', file);
+      const response = await authFetch(`${API_BASE_URL}/auth/avatar`, { method: 'POST', headers: { Authorization: `Bearer ${token}` }, body: formData });
+      const body = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(body.message || 'Could not update your profile photo.');
+      onSessionUpdate({ ...user, avatarUrl: body.data.avatarUrl, avatarPublicId: body.data.avatarPublicId });
+    } catch (uploadError) {
+      setProfilePhotoError(uploadError.message);
+    } finally {
+      setProfilePhotoBusy(false);
+      event.target.value = '';
+    }
+  };
 
   const unreadCount = useMemo(() => {
     return announcements.filter(item => !readNoticeIds.includes(item._id)).length;
@@ -393,7 +432,7 @@ function Dashboard({ session, onLogout, onSessionUpdate }) {
         headers.Authorization = `Bearer ${token}`;
       }
 
-      const response = await fetch(`${API_BASE_URL}${path}`, {
+      const response = await authFetch(`${API_BASE_URL}${path}`, {
         ...options,
         headers,
       });
@@ -477,23 +516,13 @@ function Dashboard({ session, onLogout, onSessionUpdate }) {
   const stats = useMemo(() => {
     const committees = organizations.filter((organization) => organization.type === 'Committee');
     const clubs = organizations.filter((organization) => organization.type === 'Club');
-    const filledSeats = organizations.reduce(
-      (total, organization) => total + organization.acceptedMembers,
-      0
-    );
-    const totalSeats = organizations.reduce(
-      (total, organization) => total + organization.maxCapacity,
-      0
-    );
 
     return {
       totalOrganizations: organizations.length,
       clubs: clubs.length,
       committees: committees.length,
-      filledSeats,
-      totalSeats,
       activeApplications: applications.filter((application) =>
-        ['Pending', 'Tech_Round', 'Interview', 'Voting'].includes(application.status)
+        ['Pending', 'Interview', 'Voting'].includes(application.status)
       ).length,
     };
   }, [applications, organizations]);
@@ -591,11 +620,13 @@ function Dashboard({ session, onLogout, onSessionUpdate }) {
   const handleUndoDeleteApplication = async () => {
     if (!lastDeletedApp) return;
     try {
-      await request('/applications', {
+      await request('/applications/restore', {
         method: 'POST',
         body: JSON.stringify({
+          userId: lastDeletedApp.user?._id || lastDeletedApp.user,
           organizationId: lastDeletedApp.organization,
-          remarks: lastDeletedApp.remarks || ''
+          remarks: lastDeletedApp.remarks || '',
+          status: lastDeletedApp.status || 'Pending'
         }),
       });
 
@@ -618,6 +649,7 @@ function Dashboard({ session, onLogout, onSessionUpdate }) {
 
   return (
     <main className="min-h-screen bg-institute-mist font-sans relative">
+      <FirstLoginPasswordPrompt session={session} onComplete={onSessionUpdate} />
       
       {/* --- UNDO TOAST BANNER --- */}
       {showAppUndoBanner && lastDeletedApp && (
@@ -669,9 +701,9 @@ function Dashboard({ session, onLogout, onSessionUpdate }) {
                 onClick={() => setShowProfile(!showProfile)}
                 className="flex items-center gap-3 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 px-4 py-2.5 text-sm text-slate-700 shadow-sm transition-all"
               >
-                <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-institute-navy text-white font-bold shadow-sm">
-                  {user?.full_name?.charAt(0)}
-                </div>
+                {user?.avatarUrl
+                  ? <img src={user.avatarUrl} alt="" className="h-9 w-9 rounded-full object-cover shadow-sm" />
+                  : <div className="flex h-9 w-9 items-center justify-center rounded-full bg-institute-navy text-white font-bold shadow-sm">{user?.full_name?.charAt(0)}</div>}
                 <span className="font-semibold">
                   {user?.full_name}
                 </span>
@@ -690,6 +722,15 @@ function Dashboard({ session, onLogout, onSessionUpdate }) {
                     <h3 className="font-bold text-institute-ink mb-4 border-b border-slate-100 pb-2">
                       My Profile
                     </h3>
+                    <div className="mb-4 flex items-center gap-3">
+                      {user?.avatarUrl ? <img src={user.avatarUrl} alt="Profile" className="h-14 w-14 rounded-full object-cover" /> : <div className="flex h-14 w-14 items-center justify-center rounded-full bg-institute-navy text-xl font-bold text-white">{user?.full_name?.charAt(0)}</div>}
+                      <label className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-700 hover:border-institute-blue hover:text-institute-blue">
+                        <ImagePlus size={15} />
+                        {profilePhotoBusy ? 'Uploading…' : 'Update photo'}
+                        <input type="file" accept="image/jpeg,image/png,image/webp,image/gif" onChange={handleProfilePhoto} disabled={profilePhotoBusy} className="sr-only" />
+                      </label>
+                    </div>
+                    {profilePhotoError && <p className="mb-3 text-xs text-cardinal-700">{profilePhotoError}</p>}
                     <div className="space-y-2 text-sm text-slate-600">
                       <p><strong className="text-institute-ink">Name:</strong> {user?.full_name}</p>
                       <p><strong className="text-institute-ink">Roll No:</strong> {user?.Roll_Number || 'N/A'}</p>
@@ -752,6 +793,17 @@ function Dashboard({ session, onLogout, onSessionUpdate }) {
       </header>
 
       <section className="mx-auto max-w-7xl px-5 py-8 sm:px-6 lg:px-8">
+        <nav aria-label="Dashboard sections" className="mb-6 flex gap-2 border-b border-slate-200">
+          {[['overview', 'Overview'], ['events', 'Events']].map(([tab, label]) => (
+            <button key={tab} type="button" onClick={() => { setActiveTab(tab); if (tab === 'overview' && location.pathname === '/events') navigate('/'); if (tab === 'events' && location.pathname !== '/events') navigate('/events'); }} className={`border-b-2 px-4 py-3 text-sm font-semibold transition-colors ${activeTab === tab ? 'border-institute-blue text-institute-blue' : 'border-transparent text-slate-500 hover:text-institute-blue'}`}>
+              {label}
+            </button>
+          ))}
+        </nav>
+        {activeTab === 'events' ? (
+          <EventsView session={session} showFooter={false} onBack={() => { setActiveTab('overview'); if (location.pathname === '/events') navigate('/'); }} />
+        ) : (
+          <>
         <AnimatePresence>
           {notice && (
             <motion.div 
@@ -788,14 +840,6 @@ function Dashboard({ session, onLogout, onSessionUpdate }) {
             detail={`${formatNumber.format(stats.clubs)} clubs and ${formatNumber.format(
               stats.committees
             )} committees available.`}
-          />
-          <StatCard
-            icon={UsersRound}
-            label="Seat Allocation"
-            value={`${formatNumber.format(stats.filledSeats)}/${formatNumber.format(
-              stats.totalSeats
-            )}`}
-            detail="Approved memberships recorded across active committees."
           />
           <StatCard
             icon={Clock3}
@@ -886,7 +930,7 @@ function Dashboard({ session, onLogout, onSessionUpdate }) {
           )}
         </motion.section>
 
-        <section className="mt-12">
+        <section id="committees" className="mt-12">
           <div className="mb-8 flex flex-col gap-4 md:flex-row md:items-end md:justify-between">
             <div>
               <h2 className="text-2xl font-bold tracking-tight text-institute-ink">
@@ -932,7 +976,7 @@ function Dashboard({ session, onLogout, onSessionUpdate }) {
               animate="show"
               className="grid gap-6 md:grid-cols-2 xl:grid-cols-3"
             >
-              {organizations.map((organization) => (
+              {browseOrganizations.map((organization) => (
                 <CommitteeClubCard
                   key={organization.id}
                   organization={organization}
@@ -940,6 +984,7 @@ function Dashboard({ session, onLogout, onSessionUpdate }) {
                   onApply={handleApply}
                   isApplying={applyingOrganizationId === organization.id}
                   canApply={canApply}
+                  showMemberCount={canViewMemberCount(organization)}
                 />
               ))}
             </motion.div>
@@ -959,7 +1004,10 @@ function Dashboard({ session, onLogout, onSessionUpdate }) {
             </motion.div>
           )}
         </section>
+          </>
+        )}
       </section>
+      <InstitutionalFooter role={user?.role} />
     </main>
   );
 }

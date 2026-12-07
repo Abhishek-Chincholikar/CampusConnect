@@ -1,251 +1,65 @@
-import React, { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { X, CheckCircle, AlertTriangle, RotateCcw } from 'lucide-react';
-
-// --- ✅ FIXED: Imports your central environment endpoint variable configuration ---
 import { API_BASE_URL } from '../config.js';
+import { authFetch } from '../api/authFetch.js';
 
 function AdminUsers({ session }) {
   const [users, setUsers] = useState([]);
+  const [form, setForm] = useState({ full_name: '', email: '', Roll_Number: '' });
+  const [passwords, setPasswords] = useState({});
   const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  
-  // Drawer Modals state managers
-  const [selectedApp, setSelectedApp] = useState(null);
-  const [actionLoading, setActionLoading] = useState(false);
+  const [notice, setNotice] = useState('');
 
-  // --- ✅ FIXED: Fetches cleanly using your central production API url string ---
-  const fetchUsers = async () => {
-    try {
-      const token = window.localStorage.getItem('campusconnect_token');
-      const response = await fetch(`${API_BASE_URL}/applications`, {
-        headers: {
-          'Authorization': `Bearer ${token}`,
-          'Content-Type': 'application/json'
-        }
-      });
-      const body = await response.json();
-      if (!response.ok) throw new Error(body.message || 'Failed to fetch user list');
-      
-      const rawApplications = body.data || [];
-      const currentUserEmail = String(session?.user?.email || '').toLowerCase().trim();
+  const request = useCallback(async (path, options = {}) => {
+    const response = await authFetch(`${API_BASE_URL}${path}`, { ...options, headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session?.token}`, ...options.headers } });
+    const body = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(body.message || 'Request failed.');
+    return body;
+  }, [session?.token]);
 
-      if (session?.user?.role === 'Faculty' && currentUserEmail === 'nehac@sies.edu.in') {
-        const facultyScopeFiltered = rawApplications.filter(app => 
-          String(app.organization?.name || app.organization_name || '').toUpperCase().includes('POSH')
-        );
-        setUsers(facultyScopeFiltered);
-      } else {
-        setUsers(rawApplications);
-      }
-    } catch (err) {
-      setError(err.message);
-    } finally {
-      setLoading(false);
-    }
+  const loadUsers = useCallback(async () => {
+    try { const body = await request('/admin/users'); setUsers(body.data || []); }
+    catch (err) { setError(err.message); }
+    finally { setLoading(false); }
+  }, [request]);
+
+  useEffect(() => { loadUsers(); }, [loadUsers]);
+
+  const createFaculty = async (event) => {
+    event.preventDefault(); setBusy(true); setError(''); setNotice('');
+    try { const body = await request('/admin/users/faculty', { method: 'POST', body: JSON.stringify(form) }); setNotice(body.message); setForm({ full_name: '', email: '', Roll_Number: '' }); await loadUsers(); }
+    catch (err) { setError(err.message); } finally { setBusy(false); }
   };
 
-  useEffect(() => {
-    fetchUsers();
-  }, [session]);
-
-  // --- CLOSED CLICK CAPTURE LISTENER ---
-  useEffect(() => {
-    if (!selectedApp) return;
-
-    const handleOutsideClickClose = (e) => {
-      if (e.target.closest('.drawer-panel-overlay') && !e.target.closest('.drawer-content-card')) {
-        setSelectedApp(null);
-      }
-    };
-
-    document.addEventListener('mousedown', handleOutsideClickClose);
-    return () => document.removeEventListener('mousedown', handleOutsideClickClose);
-  }, [selectedApp]);
-
-  // --- 🛠️ FIXED: Fully decoupled status text checks to parse 'Pending' correctly ---
-  const handleUpdateStatus = async (appId, newStatus) => {
-    let statusText = 'Rejected';
-    if (newStatus === 'Accepted') {
-      statusText = 'Approved';
-    } else if (newStatus === 'Pending') {
-      statusText = 'Pending';
-    }
-
-    if (!window.confirm(`Confirm shifting this student application state to: ${statusText}?`)) return;
-    
-    setActionLoading(true);
-    try {
-      const token = window.localStorage.getItem('campusconnect_token');
-      
-      // Match the exact route branching path based on translated statusText strings
-      const finalUrlPath = statusText === 'Approved'
-        ? `${API_BASE_URL}/applications/${appId}/approve`
-        : `${API_BASE_URL}/applications/${appId}/status`;
-
-      const response = await fetch(finalUrlPath, {
-        method: 'PUT',
-        headers: {
-          'Authorization': `Bearer ${token}`,
-          'Content-Type': 'application/json'
-        },
-        body: JSON.stringify({ status: statusText }) 
-      });
-      
-      const body = await response.json();
-      if (!response.ok) throw new Error(body.message || 'Failed to modify application state');
-      
-      setSelectedApp(null); 
-      fetchUsers(); 
-    } catch (err) {
-      alert(err.message);
-    } finally {
-      setActionLoading(false);
-    }
+  const resetPassword = async (userId) => {
+    const password = passwords[userId] || '';
+    if (password.length < 8) { setError('Enter a temporary password with at least 8 characters.'); return; }
+    setBusy(true); setError(''); setNotice('');
+    try { const body = await request(`/admin/users/${userId}/reset-password`, { method: 'POST', body: JSON.stringify({ password }) }); setNotice(body.message); setPasswords((current) => ({ ...current, [userId]: '' })); }
+    catch (err) { setError(err.message); } finally { setBusy(false); }
   };
 
-  return (
-    <div className="p-8 bg-slate-50 min-h-screen font-sans relative">
-      <Link to="/" className="text-emerald-700 hover:text-emerald-800 font-semibold flex items-center gap-1 transition">
-        ← Back to {session?.user?.role === 'Admin' ? 'Admin' : 'Faculty'} Dashboard
-      </Link>
-
-      <div className="mt-6 bg-white border border-slate-200 rounded-xl p-6 shadow-sm max-w-6xl mx-auto">
-        <h1 className="text-3xl font-bold text-slate-900">Review Student Applications</h1>
-        <p className="text-sm text-slate-500 mt-1">Moderate student structural records and committee acceptance states.</p>
-
-        {error && <div className="mt-4 p-3 bg-rose-50 text-rose-600 rounded-lg text-sm font-semibold">{error}</div>}
-
-        {loading ? (
-          <div className="mt-8 text-center text-slate-500 font-medium animate-pulse">Loading assigned students...</div>
-        ) : users.length === 0 ? (
-          <div className="mt-8 text-center p-8 bg-slate-50 border border-dashed rounded-xl text-slate-400 font-medium">
-            No registered student applications matching your operational clearance context.
-          </div>
-        ) : (
-          <div className="mt-6 overflow-x-auto rounded-lg border border-slate-200">
-            <table className="w-full text-left border-collapse bg-white text-sm">
-              <thead className="bg-slate-50 text-slate-700 font-bold uppercase tracking-wider text-xs border-b border-slate-200">
-                <tr>
-                  <th className="px-6 py-4">Roll Number / ID</th>
-                  <th className="px-6 py-4">Full Name</th>
-                  <th className="px-6 py-4">Target Organization</th>
-                  <th className="px-6 py-4">Status</th>
-                  <th className="px-6 py-4 text-center">Action</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 text-slate-600">
-                {users.map((item) => (
-                  <tr key={item._id} className="hover:bg-slate-50/80 transition">
-                    <td className="px-6 py-4 font-mono text-xs font-bold text-slate-700 uppercase">
-                      {item.user?.Roll_Number || item.student?.Roll_Number || item.Roll_Number || 'N/A'}
-                    </td>
-                    <td className="px-6 py-4 font-semibold text-slate-900">
-                      {item.user?.full_name || item.student?.full_name || item.full_name || 'Student Applicant'}
-                    </td>
-                    <td className="px-6 py-4 text-slate-500 font-medium">
-                      {item.organization?.name || item.organization_name || 'General Application Context'}
-                    </td>
-                    <td className="px-6 py-4">
-                      <span className={`px-2.5 py-1 text-xs font-bold rounded-full ${
-                        item.status === 'Accepted' || item.status === 'Approved' ? 'bg-emerald-50 text-emerald-700 border border-emerald-100' :
-                        item.status === 'Rejected' ? 'bg-rose-50 text-rose-700 border border-rose-100' :
-                        item.status === 'Seat Filled' ? 'bg-slate-50 text-slate-500 border border-slate-200' :
-                        'bg-amber-50 text-amber-700 border border-amber-100'
-                      }`}>
-                        {item.status || 'Pending'}
-                      </span>
-                    </td>
-                    <td className="px-6 py-4 text-center">
-                      <button
-                        onClick={() => setSelectedApp(item)}
-                        className="bg-slate-100 hover:bg-emerald-50 text-slate-700 hover:text-emerald-700 px-3 py-1.5 rounded-md text-xs font-bold transition border border-slate-200 hover:border-emerald-200"
-                      >
-                        View & Moderate
-                      </button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
+  return <main className="min-h-screen bg-institute-mist p-5 font-sans sm:p-8">
+    <div className="mx-auto max-w-6xl">
+      <Link to="/" className="font-semibold text-institute-blue hover:underline">← Back to Admin Dashboard</Link>
+      <div className="mt-5 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
+        <h1 className="text-2xl font-bold text-institute-ink">Manage Users</h1>
+        <p className="mt-1 text-sm text-slate-500">Provision faculty accounts and help users reclaim accounts with an admin-issued temporary password.</p>
+        {error && <p className="mt-4 rounded-lg bg-cardinal-50 p-3 text-sm text-cardinal-700">{error}</p>}
+        {notice && <p className="mt-4 rounded-lg bg-emerald-50 p-3 text-sm text-emerald-800">{notice}</p>}
+        <form onSubmit={createFaculty} className="mt-6 grid gap-3 rounded-xl border border-slate-200 bg-slate-50 p-4 md:grid-cols-4">
+          <input required placeholder="Faculty name" value={form.full_name} onChange={(e) => setForm({ ...form, full_name: e.target.value })} className="rounded-lg border border-slate-300 bg-white px-3 py-2" />
+          <input required type="email" pattern=".+@sies\.edu\.in" placeholder="name@sies.edu.in" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} className="rounded-lg border border-slate-300 bg-white px-3 py-2" />
+          <input placeholder="Faculty ID (optional)" value={form.Roll_Number} onChange={(e) => setForm({ ...form, Roll_Number: e.target.value.toUpperCase() })} className="rounded-lg border border-slate-300 bg-white px-3 py-2" />
+          <button disabled={busy} className="rounded-lg bg-institute-navy px-4 py-2 text-sm font-semibold text-white hover:bg-institute-blue disabled:opacity-60">Create Faculty Account</button>
+          <p className="text-xs text-slate-500 md:col-span-4">Initial password: 12345678. Faculty are prompted to change it after signing in.</p>
+        </form>
+        {loading ? <p className="py-8 text-center text-slate-500">Loading users…</p> : <div className="mt-6 overflow-x-auto rounded-xl border border-slate-200"><table className="w-full min-w-[760px] text-left text-sm"><thead className="bg-slate-50 text-xs uppercase text-slate-500"><tr><th className="px-4 py-3">Name</th><th className="px-4 py-3">Roll / ID</th><th className="px-4 py-3">Email</th><th className="px-4 py-3">Role</th><th className="px-4 py-3">Reset password</th></tr></thead><tbody className="divide-y divide-slate-100">{users.map((user) => <tr key={user._id}><td className="px-4 py-3 font-semibold text-slate-800">{user.full_name}</td><td className="px-4 py-3 font-mono text-xs">{user.Roll_Number}</td><td className="px-4 py-3">{user.email}</td><td className="px-4 py-3">{user.role}</td><td className="px-4 py-3"><div className="flex gap-2"><input type="password" autoComplete="new-password" minLength={8} placeholder="Temporary password" value={passwords[user._id] || ''} onChange={(e) => setPasswords({ ...passwords, [user._id]: e.target.value })} className="w-44 rounded-md border border-slate-300 px-2 py-1.5" /><button disabled={busy} onClick={() => resetPassword(user._id)} className="rounded-md border border-slate-300 px-3 py-1.5 font-semibold text-slate-700 hover:border-institute-blue hover:text-institute-blue disabled:opacity-60">Reset</button></div></td></tr>)}</tbody></table></div>}
       </div>
-
-      {/* --- SIDEBAR DRAWER OVERLAY --- */}
-      {selectedApp && (
-        <div className="fixed inset-0 bg-slate-950/40 backdrop-blur-sm z-50 flex justify-end drawer-panel-overlay">
-          <div className="w-full max-w-md bg-white h-screen shadow-2xl p-6 flex flex-col justify-between border-l border-slate-200 drawer-content-card animate-slideLeft">
-            <div>
-              <div className="flex justify-between items-center border-b border-slate-100 pb-4">
-                <div>
-                  <h2 className="text-xl font-bold text-slate-900">Review Application Details</h2>
-                  <p className="text-xs text-emerald-600 font-semibold tracking-wide uppercase mt-0.5">SIES Governance System Layer</p>
-                </div>
-                <button onClick={() => setSelectedApp(null)} className="p-1.5 bg-slate-50 hover:bg-slate-100 text-slate-400 hover:text-slate-600 rounded-lg transition">
-                  <X size={18} />
-                </button>
-              </div>
-
-              <div className="mt-6 space-y-5">
-                <div className="bg-slate-50 border border-slate-200 p-4 rounded-xl">
-                  <span className="text-xs font-bold text-slate-400 uppercase tracking-wider block">Full Legal Student Identity</span>
-                  <span className="text-lg font-bold text-slate-800 block mt-1">
-                    {selectedApp.user?.full_name || selectedApp.student?.full_name || selectedApp.full_name || 'N/A'}
-                  </span>
-                </div>
-                <div className="bg-slate-50 border border-slate-200 p-4 rounded-xl">
-                  <span className="text-xs font-bold text-slate-400 uppercase tracking-wider block">Institutional Roll Number ID</span>
-                  <span className="text-sm font-mono font-bold text-slate-700 block mt-1 uppercase">
-                    {selectedApp.user?.Roll_Number || selectedApp.student?.Roll_Number || selectedApp.Roll_Number || 'N/A'}
-                  </span>
-                </div>
-                <div className="bg-slate-50 border border-slate-200 p-4 rounded-xl">
-                  <span className="text-xs font-bold text-slate-400 uppercase tracking-wider block">Target Institutional Branch Scope</span>
-                  <span className="text-sm font-bold text-slate-800 block mt-1">
-                    {selectedApp.organization?.name || selectedApp.organization_name || 'General Campus Scope'}
-                  </span>
-                </div>
-                <div className="bg-slate-50 border border-slate-200 p-4 rounded-xl">
-                  <span className="text-xs font-bold text-slate-400 tracking-wider block">Current Status</span>
-                  <span className="inline-block px-2.5 py-0.5 text-xs font-bold rounded-full mt-2 bg-slate-200 text-slate-700">
-                    {selectedApp.status || 'Pending'}
-                  </span>
-                </div>
-              </div>
-            </div>
-
-            <div className="border-t border-slate-100 pt-4 flex gap-3">
-              <button
-                disabled={actionLoading}
-                onClick={() => handleUpdateStatus(selectedApp._id, 'Rejected')}
-                className="w-full inline-flex items-center justify-center gap-2 bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold py-3 px-4 rounded-xl transition text-sm border border-rose-200"
-              >
-                <AlertTriangle size={16} />
-                Reject Profile
-              </button>
-              <button
-                disabled={actionLoading}
-                onClick={() => handleUpdateStatus(selectedApp._id, 'Accepted')}
-                className="w-full inline-flex items-center justify-center gap-2 bg-emerald-700 hover:bg-emerald-800 text-white font-bold py-3 px-4 rounded-xl transition text-sm shadow-sm"
-              >
-                <CheckCircle size={16} />
-                Accept Student
-              </button>
-              <button
-                disabled={actionLoading}
-                onClick={() => handleUpdateStatus(selectedApp._id, 'Pending')}
-                className="w-full inline-flex items-center justify-center gap-2 bg-sky-50 hover:bg-sky-100 text-sky-700 font-bold py-3 px-4 rounded-xl transition text-sm border border-sky-200"
-              >
-                <RotateCcw size={16} />
-                Reset to Pending
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
-  );
+  </main>;
 }
 
 export default AdminUsers;

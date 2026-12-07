@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import { API_BASE_URL } from '../config.js';
+import { authFetch } from '../api/authFetch.js';
 
 function AdminAnnouncements() {
   const [title, setTitle] = useState('');
@@ -14,7 +15,7 @@ function AdminAnnouncements() {
 
     try {
       const token = localStorage.getItem('campusconnect_token');
-      const response = await fetch(`${API_BASE_URL}/announcements`, {
+      const response = await authFetch(`${API_BASE_URL}/announcements`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',

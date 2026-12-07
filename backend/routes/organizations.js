@@ -1,42 +1,52 @@
 const express = require('express');
 const mongoose = require('mongoose');
+const multer = require('multer');
 const Organization = require('../models/Organization');
 const User = require('../models/User');
+const cloudinary = require('../config/cloudinary');
 
 const authMiddleware = require('../middleware/auth');
 const authenticate = authMiddleware.authenticate || authMiddleware.protect || ((req, res, next) => next());
 const authorizeRoles = authMiddleware.authorizeRoles || authMiddleware.restrictTo || (() => (req, res, next) => next());
 
 const router = express.Router();
+const imageUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 8 * 1024 * 1024 },
+  fileFilter(req, file, callback) {
+    callback(null, /^image\/(jpeg|png|webp|gif)$/.test(file.mimetype));
+  },
+});
 
-// Helper: Silently auto-provision a faculty user account so they can log in immediately with 12345678
-async function ensureFacultyAccountExists(email) {
-  if (!email || email === 'Not Assigned') return;
-  const cleanEmail = String(email).toLowerCase().trim();
-  
-  let facultyUser = await User.findOne({ email: cleanEmail });
-  if (!facultyUser) {
-    // Generate a clean display name from email prefix (e.g., pankajs -> Pankaj S.)
-    const namePrefix = cleanEmail.split('@')[0];
-    const formattedName = namePrefix
-      .split('.')
-      .map(part => part.charAt(0).toUpperCase() + part.slice(1))
-      .join(' ');
+const uploadImage = (file, folder) => new Promise((resolve, reject) => {
+  cloudinary.uploader.upload_stream({ resource_type: 'image', folder }, (error, result) => {
+    if (error) reject(error);
+    else resolve(result);
+  }).end(file.buffer);
+});
 
-    facultyUser = new User({
-      Roll_Number: `FAC_${Math.random().toString(36).substring(2, 7).toUpperCase()}`,
-      full_name: formattedName.length > 2 ? formattedName : 'Faculty Coordinator',
-      email: cleanEmail,
-      role: 'Faculty',
-      isVerified: true,
-      isFirstLogin: false
-    });
-    
-    // Set default password to 12345678 silently without sending any email
-    facultyUser.setPassword('12345678');
-    await facultyUser.save();
-  }
-}
+const canManageOrg = async (user, organization) => {
+  if (user.role === 'Admin') return true;
+  if (user.role === 'Faculty') return false;
+  const freshUser = await User.findById(user._id).lean();
+  return Boolean((freshUser?.organizationMemberships || []).some((membership) =>
+    membership.canModerate && String(membership.organization) === String(organization._id)
+  ) || (user.role === 'Head' && String(organization.student_head) === String(user._id)));
+};
+
+router.get('/faculty/overview', authenticate, async (req, res, next) => {
+  try {
+    if (req.user.role !== 'Faculty') return res.status(403).json({ message: 'Faculty access is required.' });
+    const email = String(req.user.email || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const name = String(req.user.full_name || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const organizations = await Organization.find({ $or: [{ faculty_coordinator: { $regex: email, $options: 'i' } }, { faculty_coordinator: { $regex: name, $options: 'i' } }, { convenors: { $regex: name, $options: 'i' } }] }).lean();
+    const data = await Promise.all(organizations.map(async (organization) => {
+      const members = await User.find(organization.type === 'Committee' ? { joined_committee: organization._id } : { joined_clubs: organization._id }).select('full_name Roll_Number email avatarUrl').lean();
+      return { ...organization, memberCount: members.length, members };
+    }));
+    return res.json({ data });
+  } catch (error) { return next(error); }
+});
 
 // 1. GET: Fetch all organizations normally
 router.get('/', async (req, res, next) => {
@@ -99,11 +109,37 @@ router.get('/:id', async (req, res, next) => {
   }
 });
 
+router.post('/:id/media/cover', authenticate, imageUpload.single('image'), async (req, res, next) => {
+  try {
+    const organization = await Organization.findById(req.params.id);
+    if (!organization) return res.status(404).json({ message: 'Organization not found.' });
+    if (!(await canManageOrg(req.user, organization))) return res.status(403).json({ message: 'Only this organization’s POC or an Admin can upload media.' });
+    if (!req.file) return res.status(400).json({ message: 'A JPG, PNG, WEBP, or GIF image is required (8 MB max).' });
+    const image = await uploadImage(req.file, `campusconnect/organizations/${organization._id}`);
+    organization.coverImage = { url: image.secure_url, publicId: image.public_id };
+    await organization.save();
+    return res.json({ data: organization.coverImage });
+  } catch (error) { return next(error); }
+});
+
+router.post('/:id/media/gallery', authenticate, imageUpload.single('image'), async (req, res, next) => {
+  try {
+    const organization = await Organization.findById(req.params.id);
+    if (!organization) return res.status(404).json({ message: 'Organization not found.' });
+    if (!(await canManageOrg(req.user, organization))) return res.status(403).json({ message: 'Only this organization’s POC or an Admin can upload media.' });
+    if (!req.file) return res.status(400).json({ message: 'A JPG, PNG, WEBP, or GIF image is required (8 MB max).' });
+    const image = await uploadImage(req.file, `campusconnect/organizations/${organization._id}/gallery`);
+    organization.gallery.push({ url: image.secure_url, publicId: image.public_id, caption: String(req.body.caption || '').trim() });
+    await organization.save();
+    return res.status(201).json({ data: organization.gallery[organization.gallery.length - 1] });
+  } catch (error) { return next(error); }
+});
+
 // ==========================================
 // INSTITUTIONAL PROVISIONING ARCHITECTURE 
 // ==========================================
 
-// 3. POST: Provision organization and auto-create silent faculty login
+// 3. POST: Provision organization metadata; faculty accounts are created separately by Admins
 router.post('/create', authenticate, authorizeRoles('Admin'), async (req, res, next) => {
   try {
     const { name, type, description, student_head, faculty_coordinator, max_capacity } = req.body;
@@ -135,12 +171,7 @@ router.post('/create', authenticate, authorizeRoles('Admin'), async (req, res, n
 
     const organization = await Organization.create(newOrgData);
 
-    // Silently provision faculty login credentials in background (ZERO emails sent)
-    if (facultyEmail !== 'Not Assigned') {
-      await ensureFacultyAccountExists(facultyEmail);
-    }
-
-    return res.status(201).json({ message: 'Organization provisioned and faculty access synchronized successfully', data: organization });
+    return res.status(201).json({ message: 'Organization provisioned successfully', data: organization });
   } catch (error) {
     return next(error);
   }

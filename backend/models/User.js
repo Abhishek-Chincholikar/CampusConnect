@@ -24,8 +24,12 @@ const userSchema = new Schema(
       type: String,
       trim: true,
       lowercase: true,
+      unique: true,
+      sparse: true,
       match: [/^\S+@\S+\.\S+$/, 'Email address is invalid'],
     },
+    avatarUrl: { type: String, trim: true, default: '' },
+    avatarPublicId: { type: String, trim: true, default: '' },
     role: {
       type: String,
       enum: ['Student', 'Head', 'Faculty', 'Admin'],
@@ -45,6 +49,10 @@ const userSchema = new Schema(
     isFirstLogin: { 
       type: Boolean, 
       default: true 
+    },
+    mustChangePassword: {
+      type: Boolean,
+      default: false,
     },
     isVerified: { 
       type: Boolean, 
@@ -129,8 +137,10 @@ userSchema.methods.toSafeProfile = function toSafeProfile() {
     Roll_Number: this.Roll_Number,
     full_name: this.full_name,
     email: this.email,
+    avatarUrl: this.avatarUrl,
     role: this.role,
     isFirstLogin: this.isFirstLogin,
+    mustChangePassword: this.mustChangePassword,
     isVerified: this.isVerified,
     organizationMemberships: this.organizationMemberships,
     joined_clubs: this.joined_clubs,

@@ -24,7 +24,7 @@ router.get('/', async (req, res) => {
 router.post(
   '/',
   authenticate,
-  authorizeRoles('Admin', 'Faculty'), // Added 'Faculty' here
+  authorizeRoles('Admin'),
   async (req, res, next) => {
     try {
       const announcement = await Announcement.create({

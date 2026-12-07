@@ -28,6 +28,16 @@ const organizationSchema = new Schema(
       trim: true,
       maxlength: [120, 'Faculty coordinator cannot exceed 120 characters'],
     },
+    description: { type: String, trim: true, default: '' },
+    convenors: [{ type: String, trim: true }],
+    studentPOCs: [{ name: { type: String, trim: true }, title: { type: String, trim: true }, division: { type: String, trim: true, default: '' } }],
+    coverImage: { url: { type: String, default: '' }, publicId: { type: String, default: '' } },
+    gallery: [{
+      url: { type: String, required: true },
+      publicId: { type: String, required: true },
+      caption: { type: String, trim: true, default: '' },
+      uploadedAt: { type: Date, default: Date.now },
+    }],
     student_head: {
       type: Schema.Types.ObjectId,
       ref: 'User',

@@ -10,6 +10,7 @@ const applicationRoutes = require('./routes/applications');
 const organizationRoutes = require('./routes/organizations');
 const announcementRoutes = require('./routes/announcements');
 const reportRoutes = require('./routes/reports');
+const eventRoutes = require('./routes/events');
 const { notFound, errorHandler } = require('./middleware/errorHandler');
 
 
@@ -75,6 +76,7 @@ app.use('/api/auth', authRoutes);
 app.use('/api/applications', applicationRoutes);
 app.use('/api/announcements', announcementRoutes);
 app.use('/api/reports', reportRoutes);
+app.use('/api/events', eventRoutes);
 app.use('/api/admin', require('./routes/admin'));
 app.get('/api/test', (req, res) => {
   res.json({
